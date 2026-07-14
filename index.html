@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>แดชบอร์ดสรุปคะแนน — แยกตามแผนก</title>
+  <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    body { font-family: 'Sarabun', sans-serif; }
+    .score-high { background-color: #d1fae5; }
+    .score-low { background-color: #fee2e2; }
+  </style>
+</head>
+<body class="bg-gray-50">
+  <div class="max-w-7xl mx-auto p-6">
+    <header class="bg-gradient-to-r from-[#7A1C1C] to-[#591212] text-white p-8 rounded-2xl mb-8 flex justify-between">
+      <div>
+        <h1 class="text-4xl font-bold">📊 แดชบอร์ดสรุปผลสอบพนักงาน</h1>
+        <p class="mt-1">United Coil Center • แยกตามแผนก</p>
+      </div>
+      <div id="lastUpdate" class="text-sm opacity-90"></div>
+    </header>
+
+    <!-- สรุปตัวเลข -->
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+      <div class="bg-white p-6 rounded-2xl shadow">
+        <p class="text-gray-500">สอบแล้ว</p>
+        <p id="total" class="text-5xl font-bold text-[#7A1C1C]">0</p>
+      </div>
+      <div class="bg-white p-6 rounded-2xl shadow">
+        <p class="text-gray-500">คะแนนเฉลี่ย</p>
+        <p id="avg" class="text-5xl font-bold text-amber-600">0</p>
+      </div>
+      <div class="bg-white p-6 rounded-2xl shadow">
+        <p class="text-gray-500">ผ่าน (≥80)</p>
+        <p id="passed" class="text-5xl font-bold text-green-600">0</p>
+      </div>
+      <div class="bg-white p-6 rounded-2xl shadow">
+        <p class="text-gray-500">ไม่ผ่าน</p>
+        <p id="failed" class="text-5xl font-bold text-red-600">0</p>
+      </div>
+    </div>
+
+    <!-- กราฟแยกตามแผนก -->
+    <div class="bg-white p-6 rounded-2xl shadow mb-8">
+      <h2 class="text-xl font-semibold mb-4">📈 แนวโน้มคะแนนแยกตามแผนก</h2>
+      <canvas id="deptChart" height="110"></canvas>
+    </div>
+
+    <!-- ตาราง -->
+    <div class="bg-white rounded-2xl shadow overflow-hidden">
+      <div class="p-6 border-b flex justify-between items-center">
+        <h2 class="text-xl font-semibold">รายชื่อและคะแนน</h2>
+        <button onclick="exportExcel()" class="px-6 py-2 bg-[#7A1C1C] hover:bg-[#591212] text-white rounded-xl">ดาวน์โหลด Excel</button>
+      </div>
+      <div class="overflow-x-auto max-h-[60vh]">
+        <table class="w-full" id="scoreTable">
+          <thead class="bg-gray-100 sticky top-0">
+            <tr>
+              <th class="p-4 text-left">วันที่</th>
+              <th class="p-4 text-left">ชื่อ-นามสกุล</th>
+              <th class="p-4 text-left">แผนก / ตำแหน่ง</th>
+              <th class="p-4 text-center">คะแนน</th>
+              <th class="p-4 text-center">สถานะ</th>
+            </tr>
+          </thead>
+          <tbody id="tableBody" class="divide-y"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const CSV_URL = "https://docs.google.com/spreadsheets/d/17RDXUwD1YbbbMkg1g7BNsh0XwD3350_tut40Jpz9Ros/gviz/tq?tqx=out:csv&gid=1338063137";
+    let data = [];
+    let chartInstance = null;
+
+    async function loadSheetData() {
+      try {
+        const res = await fetch(CSV_URL + "&t=" + Date.now());
+        const csv = await res.text();
+        const rows = csv.split('\n').map(r => r.split(',').map(c => c.replace(/^"|"$/g, '').trim()));
+        const headers = rows[0];
+
+        data = rows.slice(1).map(row => {
+          let obj = {};
+          headers.forEach((h,i) => obj[h] = row[i] || '');
+          return obj;
+        }).filter(r => r['คะแนน'] || r['score']);
+
+        renderTable();
+        updateSummary();
+        renderDepartmentChart();
+        document.getElementById('lastUpdate').textContent = `อัปเดตล่าสุด: ${new Date().toLocaleTimeString('th-TH')}`;
+      } catch(e) { console.error(e); }
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById('tableBody');
+      tbody.innerHTML = '';
+      data.forEach(row => {
+        const score = parseFloat(row['คะแนน'] || row['score'] || 0);
+        const status = score >= 80 
+          ? `<span class="px-4 py-1 bg-green-100 text-green-700 rounded-full text-sm">ผ่าน</span>` 
+          : `<span class="px-4 py-1 bg-red-100 text-red-700 rounded-full text-sm">ไม่ผ่าน</span>`;
+
+        const tr = document.createElement('tr');
+        tr.className = score >= 80 ? 'score-high' : 'score-low';
+        tr.innerHTML = `
+          <td class="p-4">${row['ประทับเวลา']?.slice(0,16) || '-'}</td>
+          <td class="p-4 font-medium">${row['ชื่อ-สกุล'] || '-'}</td>
+          <td class="p-4">${row['ตำแหน่ง'] || row['แผนก'] || '-'}</td>
+          <td class="p-4 text-center text-2xl font-bold">${score}</td>
+          <td class="p-4 text-center">${status}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function updateSummary() {
+      const scores = data.map(r => parseFloat(r['คะแนน'] || r['score'] || 0)).filter(s => !isNaN(s));
+      const total = scores.length;
+      const avg = total ? (scores.reduce((a,b)=>a+b,0)/total).toFixed(1) : 0;
+      const passed = scores.filter(s => s >= 80).length;
+
+      document.getElementById('total').textContent = total;
+      document.getElementById('avg').textContent = avg;
+      document.getElementById('passed').textContent = passed;
+      document.getElementById('failed').textContent = total - passed;
+    }
+
+    function renderDepartmentChart() {
+      if (chartInstance) chartInstance.destroy();
+
+      // Group by department / position
+      const deptMap = {};
+      data.forEach(row => {
+        const dept = (row['ตำแหน่ง'] || row['แผนก'] || 'ไม่ระบุ').trim();
+        if (!deptMap[dept]) deptMap[dept] = [];
+        deptMap[dept].push(parseFloat(row['คะแนน'] || row['score'] || 0));
+      });
+
+      const departments = Object.keys(deptMap);
+      const avgScores = departments.map(dept => {
+        const scores = deptMap[dept];
+        return scores.reduce((a,b)=>a+b,0) / scores.length;
+      });
+
+      const ctx = document.getElementById('deptChart');
+      chartInstance = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: departments,
+          datasets: [{
+            label: 'คะแนนเฉลี่ย',
+            data: avgScores,
+            backgroundColor: '#7A1C1C',
+            borderColor: '#591212',
+            borderWidth: 2,
+            borderRadius: 8
+          }]
+        },
+        options: {
+          responsive: true,
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: ctx => ctx.raw.toFixed(1) + ' คะแนน' }}
+          },
+          scales: {
+            y: { min: 0, max: 100, title: { display: true, text: 'คะแนนเฉลี่ย' }}
+          }
+        }
+      });
+    }
+
+    function exportExcel() {
+      if (!data.length) return alert("ยังไม่มีข้อมูล");
+      const ws = XLSX.utils.json_to_sheet(data);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "ผลสอบ");
+      XLSX.writeFile(wb, `สรุปคะแนน_${new Date().toISOString().slice(0,10)}.xlsx`);
+    }
+
+    window.onload = () => {
+      loadSheetData();
+      setInterval(loadSheetData, 30000);
+    };
+  </script>
+</body>
+</html>
